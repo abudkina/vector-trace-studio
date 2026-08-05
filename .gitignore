@@ -1,0 +1,28 @@
+# Зависимости
+node_modules
+
+# Сборка
+dist
+dist-ssr
+*.local
+
+# Тесты
+coverage
+test-results
+playwright-report
+blob-report
+playwright/.cache
+
+# Система
+.DS_Store
+Thumbs.db
+
+# Редакторы
+.vscode/*
+!.vscode/extensions.json
+.idea
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
