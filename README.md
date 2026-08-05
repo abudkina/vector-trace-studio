@@ -19,6 +19,12 @@
 
 ![Демонстрация точности](docs/assets/demo-precision.gif)
 
+## Публикация на GitHub Pages
+
+Сайт: https://abudkina.github.io/vector-trace-studio/
+
+Деплой идёт автоматически из GitHub Actions при пуше в `master` (собирается `dist`, а не исходники). Не открывайте корневой `index.html` репозитория на Pages — там путь к Vite-исходникам.
+
 ## Быстрый старт
 
 ```bash

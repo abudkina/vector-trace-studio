@@ -1,8 +1,11 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 
+/** На GitHub Pages — абсолютный base репозитория; локально — относительные пути */
+const base = process.env.VITE_BASE || './';
+
 export default defineConfig({
-  base: './',
+  base,
   worker: {
     format: 'es',
   },
