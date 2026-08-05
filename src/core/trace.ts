@@ -1,4 +1,4 @@
-import { binarize } from './binarize';
+import { binarize, type Point } from './binarize';
 import { findContours } from './contours';
 import { simplifyContours } from './simplify';
 import { fitCurvesForContours, type VectorPath } from './curves';
@@ -13,6 +13,7 @@ export interface TraceParams {
 
 export interface TraceResult {
   paths: VectorPath[];
+  contours: Point[][];
   svg: string;
   svgPreview: string;
   contourCount: number;
@@ -34,6 +35,7 @@ export function traceImage(pixels: ImageData, params: TraceParams): TraceResult 
 
   return {
     paths,
+    contours: simplified.map((c) => c.map((p) => ({ ...p }))),
     svg: buildSvg(paths, size),
     svgPreview: buildSvgPreview(paths, size),
     contourCount: paths.length,

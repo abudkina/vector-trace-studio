@@ -59,6 +59,7 @@ describe('кривые и SVG', () => {
       invert: false,
     });
     expect(result.contourCount).toBeGreaterThan(0);
+    expect(result.contours.length).toBeGreaterThan(0);
     expect(result.svg).toContain('<path');
     expect(result.svgPreview).toContain('preview-path');
   });

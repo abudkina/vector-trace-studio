@@ -1,10 +1,16 @@
 import type { LoadedImage } from '../utils/imageLoader';
 import { loadFromFile, loadFromUrl } from '../utils/imageLoader';
 import { ValidationError, debounce } from '../utils/validation';
-import { loadSettings, saveSettings, type TraceSettings } from '../utils/storage';
+import {
+  loadSettings,
+  saveSettings,
+  type TraceSettings,
+} from '../utils/storage';
 import { logger } from '../utils/logger';
 import { TraceClient } from '../services/traceClient';
 import { paintBinarizedPreview } from '../services/offscreen';
+import { getSession, setSessionTrace } from '../state/session';
+import { countNodes } from '../core/nodes';
 
 /**
  * Главный контроллер интерфейса «Вектор Трейс Студия».
@@ -17,6 +23,7 @@ export class App {
   private client = new TraceClient();
   private requestId = 0;
   private debouncedTrace: () => void;
+  private comparePosition = 50;
 
   private elError!: HTMLElement;
   private elStatus!: HTMLElement;
@@ -36,6 +43,11 @@ export class App {
   private elValThreshold!: HTMLElement;
   private elValSmoothing!: HTMLElement;
   private elValPrecision!: HTMLElement;
+  private elCompare!: HTMLInputElement;
+  private elCompareWrap!: HTMLElement;
+  private elCompareAfter!: HTMLElement;
+  private elCompareHandle!: HTMLElement;
+  private elEditorLink!: HTMLAnchorElement;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -46,10 +58,15 @@ export class App {
   }
 
   start(): void {
+    this.restoreFromSession();
     this.root.innerHTML = this.markup();
     this.bindElements();
     this.bindEvents();
     this.syncSliders();
+    this.applyCompare(this.comparePosition);
+    if (this.image) {
+      void this.refreshPreviewLayers();
+    }
     logger.info('Приложение запущено');
   }
 
@@ -57,11 +74,27 @@ export class App {
     this.client.destroy();
   }
 
+  private restoreFromSession(): void {
+    const session = getSession();
+    if (session.image) {
+      this.image = session.image;
+      this.currentSvg = session.svg;
+      if (session.settings) {
+        this.settings = { ...session.settings };
+      }
+    }
+  }
+
   private markup(): string {
     const s = this.settings;
+    const hasResult = Boolean(this.currentSvg);
     return `
 <a class="skip-link" href="#preview">Перейти к предпросмотру</a>
 <header class="header">
+  <nav class="nav" aria-label="Навигация">
+    <a href="#/" class="nav-link is-active" aria-current="page">Студия</a>
+    <a href="#/editor" class="nav-link" id="nav-editor">Редактор узлов</a>
+  </nav>
   <h1 class="brand">Вектор <span>Трейс</span> Студия</h1>
   <p class="tagline">Загрузите чёрно-белый рисунок или логотип — получите чистые SVG-пути для лазера, плоттера и стикеров.</p>
 </header>
@@ -105,6 +138,14 @@ export class App {
         <input id="slider-precision" type="range" min="0" max="100" step="1" value="${Math.round(s.precision * 100)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(s.precision * 100)}" aria-describedby="hint-precision" />
         <p class="slider-hint" id="hint-precision">Машина времени: ломаные линии ↔ плавные кривые Безье.</p>
       </div>
+      <div class="slider">
+        <div class="slider-head">
+          <label for="slider-compare">До / После</label>
+          <span id="val-compare">${this.comparePosition}%</span>
+        </div>
+        <input id="slider-compare" type="range" min="0" max="100" step="1" value="${this.comparePosition}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${this.comparePosition}" aria-describedby="hint-compare" />
+        <p class="slider-hint" id="hint-compare">Сравнение растра и вектора: двигайте границу на предпросмотре.</p>
+      </div>
       <label class="toggle">
         <input type="checkbox" id="toggle-invert" ${s.invert ? 'checked' : ''} />
         Инвертировать цвета
@@ -115,18 +156,28 @@ export class App {
       </label>
     </div>
     <div class="btn-row">
-      <button type="button" class="btn btn-primary" id="download-btn" disabled aria-label="Скачать SVG-файл">Скачать SVG</button>
+      <button type="button" class="btn btn-primary" id="download-btn" ${hasResult ? '' : 'disabled'} aria-label="Скачать SVG-файл">Скачать SVG</button>
       <button type="button" class="btn btn-secondary" id="reset-btn" aria-label="Сбросить настройки к значениям по умолчанию">Сбросить</button>
+      <a class="btn btn-secondary ${hasResult ? '' : 'is-disabled'}" id="open-editor" href="#/editor" aria-label="Открыть редактор узлов">${hasResult ? 'Редактор узлов' : 'Редактор узлов (сначала трассировка)'}</a>
     </div>
-    <p class="status" id="status" role="status" aria-live="polite">Загрузите изображение, чтобы начать.</p>
+    <p class="status" id="status" role="status" aria-live="polite">${hasResult ? 'Готово. Можно сравнить До/После или открыть редактор узлов.' : 'Загрузите изображение, чтобы начать.'}</p>
     <div class="error-box" id="error" role="alert" hidden></div>
   </section>
   <section class="preview-area" id="preview" aria-labelledby="preview-title">
     <h2 id="preview-title">Предпросмотр</h2>
-    <div class="stage" id="stage">
-      <p class="stage-empty" id="stage-empty">Здесь появятся SVG-пути поверх вашего рисунка.</p>
-      <canvas class="layer-canvas is-hidden" id="preview-canvas" aria-label="Бинаризованное изображение"></canvas>
-      <div class="layer-svg" id="svg-layer" aria-hidden="true"></div>
+    <div class="stage compare-stage" id="stage">
+      <p class="stage-empty" id="stage-empty" ${hasResult ? 'hidden' : ''}>Здесь появятся SVG-пути поверх вашего рисунка.</p>
+      <div class="compare-wrap" id="compare-wrap">
+        <div class="compare-before">
+          <canvas class="layer-canvas ${s.showSource ? '' : 'is-hidden'}" id="preview-canvas" aria-label="Растр — бинаризованное изображение"></canvas>
+          <span class="compare-badge compare-badge-before">До · растр</span>
+        </div>
+        <div class="compare-after" id="compare-after">
+          <div class="layer-svg" id="svg-layer" aria-hidden="true">${hasResult ? getSession().svgPreview : ''}</div>
+          <span class="compare-badge compare-badge-after">После · вектор</span>
+        </div>
+        <div class="compare-handle" id="compare-handle" aria-hidden="true"></div>
+      </div>
     </div>
     <div class="meta" id="meta" aria-live="polite"></div>
   </section>
@@ -156,6 +207,11 @@ export class App {
     this.elValThreshold = this.must('#val-threshold');
     this.elValSmoothing = this.must('#val-smoothing');
     this.elValPrecision = this.must('#val-precision');
+    this.elCompare = this.must('#slider-compare') as HTMLInputElement;
+    this.elCompareWrap = this.must('#compare-wrap');
+    this.elCompareAfter = this.must('#compare-after');
+    this.elCompareHandle = this.must('#compare-handle');
+    this.elEditorLink = this.must('#open-editor') as HTMLAnchorElement;
   }
 
   private must<T extends HTMLElement = HTMLElement>(selector: string): T {
@@ -227,6 +283,10 @@ export class App {
       this.syncSliders();
       this.persistAndTrace();
     });
+    this.elCompare.addEventListener('input', () => {
+      this.comparePosition = Number(this.elCompare.value);
+      this.applyCompare(this.comparePosition);
+    });
     this.elInvert.addEventListener('change', () => {
       this.settings.invert = this.elInvert.checked;
       this.persistAndTrace();
@@ -239,6 +299,41 @@ export class App {
 
     this.elDownload.addEventListener('click', () => this.downloadSvg());
     this.elReset.addEventListener('click', () => this.resetSettings());
+
+    this.elEditorLink.addEventListener('click', (e) => {
+      if (!this.currentSvg) {
+        e.preventDefault();
+        this.showError('Сначала выполните трассировку изображения.');
+      }
+    });
+
+    // Перетаскивание разделителя прямо на предпросмотре
+    this.elCompareWrap.addEventListener('pointerdown', (e) => {
+      if (!this.currentSvg) return;
+      this.elCompareWrap.setPointerCapture(e.pointerId);
+      this.updateCompareFromPointer(e.clientX);
+    });
+    this.elCompareWrap.addEventListener('pointermove', (e) => {
+      if (!this.elCompareWrap.hasPointerCapture(e.pointerId)) return;
+      this.updateCompareFromPointer(e.clientX);
+    });
+  }
+
+  private updateCompareFromPointer(clientX: number): void {
+    const rect = this.elCompareWrap.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = Math.round(((clientX - rect.left) / rect.width) * 100);
+    this.comparePosition = Math.min(100, Math.max(0, pct));
+    this.elCompare.value = String(this.comparePosition);
+    this.applyCompare(this.comparePosition);
+  }
+
+  private applyCompare(percent: number): void {
+    const val = this.root.querySelector('#val-compare');
+    if (val) val.textContent = `${percent}%`;
+    this.elCompare.setAttribute('aria-valuenow', String(percent));
+    this.elCompareAfter.style.clipPath = `inset(0 0 0 ${percent}%)`;
+    this.elCompareHandle.style.left = `${percent}%`;
   }
 
   private syncSliders(): void {
@@ -314,6 +409,31 @@ export class App {
     this.setStatus('Готово к новой загрузке');
   }
 
+  private async refreshPreviewLayers(): Promise<void> {
+    if (!this.image) return;
+    await paintBinarizedPreview(
+      this.image.pixels,
+      this.settings.threshold,
+      this.settings.invert,
+      this.elCanvas,
+    );
+    this.updateSourceVisibility();
+    const session = getSession();
+    if (session.svgPreview) {
+      this.elSvgLayer.innerHTML = session.svgPreview;
+      this.currentSvg = session.svg;
+      this.root.querySelector('#stage-empty')?.setAttribute('hidden', '');
+      this.elDownload.disabled = false;
+      this.elEditorLink.classList.remove('is-disabled');
+      this.elEditorLink.textContent = 'Редактор узлов';
+      this.elMeta.innerHTML = `
+        <span>Контуров: <strong>${session.contours.length}</strong></span>
+        <span>Узлов: <strong>${countNodes(session.contours)}</strong></span>
+        <span>Размер: <strong>${session.width}×${session.height}</strong></span>
+      `;
+    }
+  }
+
   private async runTrace(): Promise<void> {
     if (!this.image) {
       return;
@@ -345,11 +465,27 @@ export class App {
 
       this.currentSvg = result.svg;
       this.elSvgLayer.innerHTML = result.svgPreview;
-      this.root.querySelector('#stage-empty')?.remove();
+      this.root.querySelector('#stage-empty')?.setAttribute('hidden', '');
       this.elDownload.disabled = result.contourCount === 0;
+      this.elEditorLink.classList.toggle('is-disabled', result.contourCount === 0);
+      this.elEditorLink.textContent =
+        result.contourCount === 0
+          ? 'Редактор узлов (сначала трассировка)'
+          : 'Редактор узлов';
+
+      setSessionTrace({
+        image: this.image,
+        contours: result.contours,
+        svg: result.svg,
+        svgPreview: result.svgPreview,
+        width: result.width,
+        height: result.height,
+        settings: this.settings,
+      });
 
       this.elMeta.innerHTML = `
         <span>Контуров: <strong>${result.contourCount}</strong></span>
+        <span>Узлов: <strong>${countNodes(result.contours)}</strong></span>
         <span>Размер: <strong>${result.width}×${result.height}</strong></span>
         <span>Файл: <strong>${this.escape(this.image.sourceName)}</strong></span>
       `;
@@ -360,7 +496,7 @@ export class App {
           'Не удалось выделить фигуры. Попробуйте другой порог или включите инверсию.',
         );
       } else {
-        this.setStatus('Готово. Можно скачать SVG.');
+        this.setStatus('Готово. Сравните До/После или откройте редактор узлов.');
       }
     } catch (error) {
       if (myId !== this.requestId) {

@@ -78,4 +78,33 @@ test.describe('Вектор Трейс Студия', () => {
     expect(box).not.toBeNull();
     expect(box!.width).toBeLessThanOrEqual(320);
   });
+
+  test('слайдер До/После меняет границу сравнения', async ({ page }) => {
+    await page.goto('/');
+    await page.locator('#file-input').setInputFiles(sample);
+    await expect(page.locator('#svg-layer svg')).toBeVisible({ timeout: 15_000 });
+
+    await page.getByLabel('До / После').fill('20');
+    await expect(page.locator('#val-compare')).toHaveText('20%');
+    await expect(page.locator('#compare-after')).toHaveCSS('clip-path', /inset\(0px 0px 0px 20%\)|inset\(0 0 0 20%\)/);
+  });
+
+  test('редактор узлов открывается после трассировки', async ({ page }) => {
+    await page.goto('/');
+    await page.locator('#file-input').setInputFiles(sample);
+    await expect(page.locator('#svg-layer svg')).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole('link', { name: 'Редактор узлов' }).first().click();
+    await expect(page).toHaveURL(/#\/editor/);
+    await expect(page.getByRole('heading', { name: /Редактор/ })).toBeVisible();
+    await expect(page.locator('#editor-canvas')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Упростить контуры ещё сильнее' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Упростить контуры ещё сильнее' }).click();
+    await expect(page.locator('#editor-status')).toContainText(/Подчистка|узлов/);
+
+    await page.getByRole('button', { name: 'Применить правки и вернуться в студию' }).click();
+    await expect(page).toHaveURL(/#\/?$/);
+    await expect(page.getByRole('heading', { name: /Вектор/ })).toBeVisible();
+  });
 });
